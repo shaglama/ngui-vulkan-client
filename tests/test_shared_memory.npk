@@ -1,0 +1,82 @@
+use "libn/src/syscall/syscall.npk".*;
+use "libn/src/syscall/posix_constants.npk".*;
+use "libn/src/syscall/errno.npk".*;
+use "libn/src/syscall/syscall_numbers.npk".*;
+use "../src/shared_memory.npk".*;
+
+pub func:main = int32() {
+    // 1. Create a socketpair
+    stack int32[2]:sv;
+    Result<int64>: res_sock = sys_safe(SYS_SOCKETPAIR, AF_UNIX, SOCK_STREAM, 0i64, cast_unchecked<int64>(@sv), 0i64, 0i64);
+    if (res_sock.is_error) { exit(1i32); }
+
+    int64: sock_parent = cast_unchecked<int64>(sv[0]);
+    int64: sock_child = cast_unchecked<int64>(sv[1]);
+
+    // 2. Fork
+    Result<int64>: res_fork = sys_full(SYS_FORK, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+    if (res_fork.is_error) { exit(1i32); }
+
+    if (res_fork.value == 0i64) {
+        drop(sys_safe(SYS_CLOSE, sock_parent, 0i64, 0i64, 0i64, 0i64, 0i64));
+
+        // Receive the FD
+        Result<int32>: res_recv = recv_fd(sock_child);
+        if (res_recv.is_error) { exit(1i32); }
+        int32: shared_fd = res_recv.value;
+
+        // Map the memory
+        Result<int64>: res_mmap = sys_safe(SYS_MMAP, 0i64, 4096i64, PROT_READ, MAP_SHARED, cast_unchecked<int64>(shared_fd), 0i64);
+        if (res_mmap.is_error) { exit(1i32); }
+        
+        uint8->: ptr = cast_unchecked<uint8->>(res_mmap.value);
+        if (ptr[0] == 42u8) {
+            exit(0i32); // Success!
+        } else {
+            exit(2i32);
+        }
+    } else {
+        drop(sys_safe(SYS_CLOSE, sock_child, 0i64, 0i64, 0i64, 0i64, 0i64));
+
+        // Create memfd
+        stack uint8[5]:memfd_name;
+        memfd_name[0] = 116u8;
+        memfd_name[1] = 101u8;
+        memfd_name[2] = 115u8;
+        memfd_name[3] = 116u8;
+        memfd_name[4] = 0u8;
+        Result<int32>: res_memfd = memfd_create(cast_unchecked<int64>(@memfd_name), 0i64);
+        if (res_memfd.is_error) { exit(1i32); }
+        int32: memfd = res_memfd.value;
+        
+        // Truncate/resize to 4096 bytes
+        drop(sys_full(SYS_FTRUNCATE, cast_unchecked<int64>(memfd), 4096i64, 0i64, 0i64, 0i64, 0i64));
+
+        // Map and write data
+        Result<int64>: res_mmap = sys_safe(SYS_MMAP, 0i64, 4096i64, PROT_READ | PROT_WRITE, MAP_SHARED, cast_unchecked<int64>(memfd), 0i64);
+        if (res_mmap.is_error) { exit(1i32); }
+        
+        uint8->: ptr = cast_unchecked<uint8->>(res_mmap.value);
+        ptr[0] = 42u8; // Magic number
+
+        // Send the FD
+        Result<int32>: res_send = send_fd(sock_parent, memfd);
+        if (res_send.is_error) { exit(1i32); }
+
+        // Wait for child
+        stack int32[1]:status;
+        status[0] = 0i32;
+        drop(sys_full(SYS_WAIT4, res_fork.value, cast_unchecked<int64>(@status), 0i64, 0i64, 0i64, 0i64));
+        
+        int32: exit_code = (status[0] >> 8i32) & 255i32;
+        if (exit_code == 0i32) {
+            // SUCCESS
+        } else {
+            // FAILED
+            exit(exit_code);
+        }
+    }
+    
+    exit(0i32);
+};
+pub func:failsafe = int32(tbb32:err) { exit(1i32); };

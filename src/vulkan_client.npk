@@ -1,0 +1,233 @@
+use "syscall/syscall.npk".*;
+use "syscall/syscall_numbers.npk".*;
+use "syscall/posix_constants.npk".*;
+use "str/strlen.npk".*;
+use "shared_memory.npk".*;
+
+int64: vk_sock_fd = -1i64;
+int32: vk_vbo_fd = -1i32;
+flt32->: vk_mapped_vbo;
+int32: vk_vbo_offset = 0i32;
+
+pub Type:Vulkan = {
+    func:init_window = int32(int32:width, int32:height, string:title) {
+        Result<int64>:sock_res = sys_full3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0i64);
+        if (sock_res.is_error) {
+            pass(-1i32);
+        }
+        vk_sock_fd = sock_res.value;
+        vk_vbo_fd = -1i32;
+        vk_vbo_offset = 0i32;
+
+        stack uint8[110]:addr;
+        addr[0] = 1u8; // AF_UNIX
+        addr[1] = 0u8;
+
+        stack uint8[22]:sock_path;
+        sock_path[0] = 47u8; sock_path[1] = 116u8; sock_path[2] = 109u8; sock_path[3] = 112u8; sock_path[4] = 47u8;
+        sock_path[5] = 110u8; sock_path[6] = 103u8; sock_path[7] = 117u8; sock_path[8] = 105u8; sock_path[9] = 95u8;
+        sock_path[10] = 118u8; sock_path[11] = 117u8; sock_path[12] = 108u8; sock_path[13] = 107u8; sock_path[14] = 97u8;
+        sock_path[15] = 110u8; sock_path[16] = 46u8; sock_path[17] = 115u8; sock_path[18] = 111u8; sock_path[19] = 99u8;
+        sock_path[20] = 107u8; sock_path[21] = 0u8;
+
+        int64:i = 0i64;
+        while (i < 21i64) {
+            addr[2i64 + i] = sock_path[i];
+            i = i + 1i64;
+        }
+        addr[2i64 + 21i64] = 0u8; // null terminator
+
+        Result<int64>:conn_res = sys_full3(SYS_CONNECT, vk_sock_fd, cast_unchecked<int64>(@addr), 110i64);
+        if (conn_res.is_error) {
+            drop(sys_safe(SYS_CLOSE, vk_sock_fd, 0i64, 0i64, 0i64, 0i64, 0i64));
+            vk_sock_fd = -1i64;
+            pass(-1i32);
+        }
+
+        stack int32[3]:cmd;
+        cmd[0] = 1i32; 
+        cmd[1] = width;
+        cmd[2] = height;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 12i64));
+
+        stack int32[1]:resp;
+        drop(libn_read_retry(vk_sock_fd, cast_unchecked<int64>(@resp), 4i64));
+        pass(resp[0]);
+    };
+
+    func:begin_frame = NIL(flt32:r, flt32:g, flt32:b, flt32:a) {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack flt32[5]:cmd;
+        cmd[0] = cast_unchecked<flt32>(2i32);
+        cmd[1] = r;
+        cmd[2] = g;
+        cmd[3] = b;
+        cmd[4] = a;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 20i64));
+        pass(NIL);
+    };
+
+    func:end_frame = NIL() {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack int32[1]:cmd;
+        cmd[0] = 3i32;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 4i64));
+        pass(NIL);
+    };
+
+    func:poll_events = int32() {
+        if (vk_sock_fd == -1i64) { pass(0i32); }
+        stack int32[1]:cmd;
+        cmd[0] = 4i32;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 4i64));
+
+        stack int32[1]:resp;
+        drop(libn_read_retry(vk_sock_fd, cast_unchecked<int64>(@resp), 4i64));
+        pass(resp[0]);
+    };
+
+    func:cleanup = NIL() {
+        if (vk_sock_fd != -1i64) {
+            stack int32[1]:cmd;
+            cmd[0] = 5i32;
+            drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 4i64));
+
+            drop(sys_safe(SYS_CLOSE, vk_sock_fd, 0i64, 0i64, 0i64, 0i64, 0i64));
+            vk_sock_fd = -1i64;
+        }
+        pass(NIL);
+    };
+
+    func:load_shader = int32(int64:path) {
+        if (vk_sock_fd == -1i64) { pass(-1i32); }
+        int64: path_len = raw str_strlen(path);
+        
+        stack int32[3]:cmd;
+        cmd[0] = 6i32;
+        cmd[1] = cast_unchecked<int32>(path_len);
+        cmd[2] = 0i32;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 12i64));
+        drop(libn_write_all(vk_sock_fd, path, path_len));
+
+        stack int32[1]:resp;
+        drop(libn_read_retry(vk_sock_fd, cast_unchecked<int64>(@resp), 4i64));
+        pass(resp[0]);
+    };
+
+    func:build_pipeline = int32(int32:vert, int32:frag) {
+        if (vk_sock_fd == -1i64) { pass(-1i32); }
+        stack int32[3]:cmd;
+        cmd[0] = 7i32;
+        cmd[1] = vert;
+        cmd[2] = frag;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 12i64));
+
+        stack int32[1]:resp;
+        drop(libn_read_retry(vk_sock_fd, cast_unchecked<int64>(@resp), 4i64));
+        pass(resp[0]);
+    };
+
+    func:gen_buffer = int32() {
+        if (vk_sock_fd == -1i64) { pass(-1i32); }
+        stack uint8[9]:memfd_name;
+        memfd_name[0] = 110u8; memfd_name[1] = 103u8; memfd_name[2] = 117u8; memfd_name[3] = 105u8;
+        memfd_name[4] = 95u8;  memfd_name[5] = 118u8; memfd_name[6] = 98u8;  memfd_name[7] = 111u8;
+        memfd_name[8] = 0u8;
+
+        Result<int32>: res_memfd = memfd_create(cast_unchecked<int64>(@memfd_name), 0i64);
+        if (res_memfd.is_error) { pass(-1i32); }
+        vk_vbo_fd = res_memfd.value;
+
+        drop(sys_full(SYS_FTRUNCATE, cast_unchecked<int64>(vk_vbo_fd), 1048576i64, 0i64, 0i64, 0i64, 0i64));
+
+        Result<int64>: mmap_res = sys_safe(SYS_MMAP, 0i64, 1048576i64, PROT_READ | PROT_WRITE, MAP_SHARED, cast_unchecked<int64>(vk_vbo_fd), 0i64);
+        if (mmap_res.is_error) { pass(-1i32); }
+        vk_mapped_vbo = cast_unchecked<flt32->>(mmap_res.value);
+
+        stack int32[1]:cmd;
+        cmd[0] = 8i32;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 4i64));
+        drop(send_fd(vk_sock_fd, vk_vbo_fd));
+
+        stack int32[1]:resp;
+        drop(libn_read_retry(vk_sock_fd, cast_unchecked<int64>(@resp), 4i64));
+        pass(resp[0]);
+    };
+
+    func:buf_clear = NIL() {
+        vk_vbo_offset = 0i32;
+        pass(NIL);
+    };
+
+    func:buf_push6 = NIL(flt32:a, flt32:b, flt32:c, flt32:d, flt32:e, flt32:f) {
+        if (vk_vbo_fd == -1i32) { pass(NIL); }
+        int64: off = cast_unchecked<int64>(vk_vbo_offset);
+        vk_mapped_vbo[off] = a;
+        vk_mapped_vbo[off + 1i64] = b;
+        vk_mapped_vbo[off + 2i64] = c;
+        vk_mapped_vbo[off + 3i64] = d;
+        vk_mapped_vbo[off + 4i64] = e;
+        vk_mapped_vbo[off + 5i64] = f;
+        vk_vbo_offset = vk_vbo_offset + 6i32;
+        pass(NIL);
+    };
+    
+    func:buf_push3 = NIL(flt32:a, flt32:b, flt32:c) {
+        if (vk_vbo_fd == -1i32) { pass(NIL); }
+        int64: off = cast_unchecked<int64>(vk_vbo_offset);
+        vk_mapped_vbo[off] = a;
+        vk_mapped_vbo[off + 1i64] = b;
+        vk_mapped_vbo[off + 2i64] = c;
+        vk_vbo_offset = vk_vbo_offset + 3i32;
+        pass(NIL);
+    };
+
+    func:buf_push = NIL(flt32:val) {
+        if (vk_vbo_fd == -1i32) { pass(NIL); }
+        int64: off = cast_unchecked<int64>(vk_vbo_offset);
+        vk_mapped_vbo[off] = val;
+        vk_vbo_offset = vk_vbo_offset + 1i32;
+        pass(NIL);
+    };
+    
+    func:buf_count = int32() {
+        pass(vk_vbo_offset / 6i32);
+    };
+
+    func:upload_vertex_buffer = NIL(int32:id) {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack int32[3]:cmd;
+        cmd[0] = 9i32;
+        cmd[1] = id;
+        cmd[2] = vk_vbo_offset; 
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 12i64));
+        pass(NIL);
+    };
+
+    func:cmd_bind_pipeline = NIL(int32:id) {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack int32[2]:cmd;
+        cmd[0] = 10i32;
+        cmd[1] = id;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 8i64));
+        pass(NIL);
+    };
+
+    func:cmd_bind_vertex_buffer = NIL(int32:id) {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack int32[2]:cmd;
+        cmd[0] = 11i32;
+        cmd[1] = id;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 8i64));
+        pass(NIL);
+    };
+
+    func:draw = NIL(int32:count) {
+        if (vk_sock_fd == -1i64) { pass(NIL); }
+        stack int32[2]:cmd;
+        cmd[0] = 12i32;
+        cmd[1] = count;
+        drop(libn_write_all(vk_sock_fd, cast_unchecked<int64>(@cmd), 8i64));
+        pass(NIL);
+    };
+};

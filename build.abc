@@ -1,0 +1,9 @@
+[project]
+name = "ngui_vulkan_client"
+version = "0.1.0"
+
+[target.main]
+type = "library"
+sources = ["src/*.npk"]
+flags = ["-I", "../libn/src", "-I", "src"]
+

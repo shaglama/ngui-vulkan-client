@@ -1,0 +1,6 @@
+pub Type:Package = {
+    name: "ngui-vulkan-client",
+    version: "0.1.0",
+    description: "Pure Nitpick IPC client for ngui-vulkan-server",
+    authors: ["Randy <randy@example.com>"],
+};
